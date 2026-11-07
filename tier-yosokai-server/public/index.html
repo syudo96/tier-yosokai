@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>ティア予想会</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Dela+Gothic+One&family=Zen+Kaku+Gothic+New:wght@400;700;900&display=swap" rel="stylesheet">
+<style>
+:root{
+  color-scheme:light;
+  --bg:#eceef5; --surface:#ffffff; --ink:#171a2e; --muted:#5f6480; --line:#d3d7e6; --slot:#f3f4fa;
+  --btn:#171a2e; --btn-ink:#ffffff; --hit:#d6f0da; --hit-ink:#14501f; --err:#c4302b;
+  --tier-s:#ef5350; --tier-a:#f59f45; --tier-b:#ecc94b; --tier-c:#5fbf78; --tier-d:#5b9be6;
+  --tier-ink:#1a1305;
+  --font-display:"Dela Gothic One","Hiragino Sans","Yu Gothic",sans-serif;
+  --font-body:"Zen Kaku Gothic New","Hiragino Sans","Yu Gothic",sans-serif;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    color-scheme:dark;
+    --bg:#12141f; --surface:#1c1f2e; --ink:#eceef8; --muted:#9a9fba; --line:#2f3350; --slot:#161927;
+    --btn:#eceef8; --btn-ink:#12141f; --hit:#1d4a2b; --hit-ink:#bff0c8; --err:#ff8a84;
+  }
+}
+*{box-sizing:border-box}
+html{padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+body{
+  margin:0; background:var(--bg); color:var(--ink); font-family:var(--font-body); font-size:15px; line-height:1.6;
+  padding-left:max(16px,env(safe-area-inset-left,0px));
+  padding-right:max(16px,env(safe-area-inset-right,0px));
+  padding-block:20px 48px;
+}
+.wrap{max-width:680px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
+.brand{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.brand h1{font-family:var(--font-display);font-weight:400;font-size:28px;line-height:1.2;margin:0;text-wrap:balance}
+.strip{display:flex;gap:3px}
+.strip i{width:14px;height:24px;border-radius:3px;display:block}
+.t-S{background:var(--tier-s)} .t-A{background:var(--tier-a)} .t-B{background:var(--tier-b)} .t-C{background:var(--tier-c)} .t-D{background:var(--tier-d)}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:12px;min-width:0}
+.card h2{margin:0;font-size:20px;line-height:1.4;text-wrap:balance}
+.card h3{margin:0;font-size:16px}
+.card p{margin:0}
+.lbl{font-size:12px;font-weight:700;letter-spacing:.08em;color:var(--muted)}
+.muted{color:var(--muted)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.row.between{justify-content:space-between}
+.row > *{min-width:0}
+.btn{font:inherit;font-weight:700;background:var(--btn);color:var(--btn-ink);border:0;border-radius:10px;padding:10px 18px;cursor:pointer;min-height:44px}
+.btn.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
+.btn:disabled{opacity:.4;cursor:default}
+button:focus-visible,input:focus-visible{outline:3px solid var(--tier-d);outline-offset:2px}
+input{font:inherit;width:100%;padding:11px 12px;border-radius:10px;border:1px solid var(--line);background:var(--slot);color:var(--ink);min-height:44px}
+.field{display:flex;flex-direction:column;gap:6px}
+.code{font-family:var(--font-display);font-size:30px;letter-spacing:.12em}
+.err{color:var(--err);font-weight:700}
+.players{display:flex;flex-wrap:wrap;gap:8px}
+.pl{display:inline-flex;align-items:center;gap:6px;background:var(--slot);border:1px solid var(--line);border-radius:999px;padding:4px 12px;font-weight:700;font-size:14px}
+.pl.me{border-color:var(--ink)}
+.pl.gone{opacity:.5}
+.pl small{color:var(--muted);font-weight:400}
+.board{display:flex;flex-direction:column;gap:8px}
+.trow{display:grid;grid-template-columns:52px minmax(0,1fr);gap:8px}
+.tl{display:grid;place-items:center;font-family:var(--font-display);font-size:24px;color:var(--tier-ink);border-radius:8px;min-height:52px}
+.slot{min-height:52px;border-radius:8px;border:2px dashed var(--line);background:var(--slot);color:var(--muted);font:inherit;font-weight:700;padding:8px 12px;text-align:left;cursor:pointer;display:flex;align-items:center}
+.slot.filled{border:2px solid var(--line);color:var(--ink);background:var(--surface)}
+.slot.static{cursor:default}
+.pool{display:flex;flex-wrap:wrap;gap:8px}
+.chip{font:inherit;font-weight:700;padding:8px 14px;border-radius:999px;border:2px solid var(--ink);background:var(--surface);color:var(--ink);cursor:pointer;min-height:44px}
+.chip.plain{border-color:var(--line);cursor:default}
+.tbl-wrap{overflow-x:auto}
+table{border-collapse:separate;border-spacing:4px;min-width:100%}
+th,td{padding:8px 10px;border-radius:6px;background:var(--slot);font-weight:700;text-align:left;white-space:nowrap;vertical-align:middle}
+th.tl{font-size:20px;text-align:center;display:table-cell;color:var(--tier-ink)}
+th.who{font-size:13px;background:transparent;padding:4px 10px}
+th.who span{display:block;font-weight:400;color:var(--muted)}
+td.hit{background:var(--hit);color:var(--hit-ink)}
+.score{display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)}
+.score:last-child{border-bottom:0}
+.score b.n{font-family:var(--font-display);font-weight:400;font-size:18px;text-align:center}
+.score .pt{font-weight:900;font-variant-numeric:tabular-nums}
+.award{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+.award b{min-width:7.5em}
+.big{font-family:var(--font-display);font-size:18px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="brand"><div class="strip" aria-hidden="true"><i class="t-S"></i><i class="t-A"></i><i class="t-B"></i><i class="t-C"></i><i class="t-D"></i></div><h1>ティア予想会</h1></div>
+  <div id="app"></div>
+</div>
+<script>
+(function(){
+'use strict';
+var TIERS=['S','A','B','C','D'];
+var root=document.getElementById('app');
+var ui={name:'',code:'',err:'',busy:false,conn:true};
+var sess=null;      // {code, token}
+var V=null;         // サーバーから届いた最新の状態
+var es=null;
+var draft=[null,null,null,null,null], draftKey='';
+var working=false;
+
+function ls(k,v){try{
+  if(v===undefined) return localStorage.getItem('tyk_'+k)||'';
+  if(v===null) localStorage.removeItem('tyk_'+k); else localStorage.setItem('tyk_'+k,v);
+}catch(e){return '';} return '';}
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function cleanName(){return (ui.name||'').replace(/\s+/g,' ').trim().slice(0,12);}
+function pname(id){for(var i=0;i<V.players.length;i++){if(V.players[i].id===id)return V.players[i].name;}return 'だれか';}
+function isHost(){return V&&V.host===V.me;}
+
+/* ---------- 通信 ---------- */
+async function post(action,extra){
+  var body=Object.assign({action:action},extra||{});
+  var res;
+  try{
+    res=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  }catch(e){
+    throw new Error('サーバーにつながりません。起動中の場合は1分ほど待ってから、もう一度試してください。');
+  }
+  var data={};
+  try{data=await res.json();}catch(e){}
+  if(!res.ok) throw new Error(data.error||'うまくいきませんでした。もう一度試してください。');
+  return data;
+}
+function closeES(){if(es){es.close();es=null;}}
+function dropSession(message){
+  closeES(); sess=null; V=null; ls('sess',null); ui.err=message||''; render();
+}
+function connect(){
+  closeES();
+  var url='/events?code='+encodeURIComponent(sess.code)+'&t='+encodeURIComponent(sess.token);
+  var src=new EventSource(url); es=src;
+  src.onopen=function(){ui.conn=true;render();};
+  src.onmessage=function(ev){
+    try{V=JSON.parse(ev.data);}catch(e){return;}
+    ui.conn=true; ui.err='';
+    onChange();
+  };
+  src.onerror=function(){
+    if(src.readyState===2){ dropSession('部屋に接続できませんでした。サーバーが再起動して部屋が消えた可能性があります。もう一度参加してください。'); }
+    else{ ui.conn=false; render(); }
+  };
+  setTimeout(function(){ if(sess&&!V&&es===src){ ui.err='部屋のデータにまだ接続できません。通信状況を確認してください。'; render(); } },10000);
+}
+function saveSession(res){
+  sess={code:res.code,token:res.token};
+  ls('sess',JSON.stringify(sess));
+  V=null; connect();
+}
+function onChange(){
+  var k=V.code+'|'+V.round+'|'+V.phase;
+  if(k!==draftKey){draftKey=k;draft=[null,null,null,null,null];}
+  render();
+}
+async function run(fn){
+  if(working) return;
+  working=true; ui.err='';
+  try{await fn();}catch(e){ui.err=e.message;}
+  working=false; render();
+}
+function auth(extra){return Object.assign({code:sess.code,token:sess.token},extra||{});}
+
+/* ---------- 画面部品 ---------- */
+function boardHtml(words,ranking,interactive){
+  var h='<div class="board">';
+  TIERS.forEach(function(t,i){
+    var w=ranking[i];
+    h+='<div class="trow"><div class="tl t-'+t+'">'+t+'</div>';
+    if(interactive){
+      h+='<button class="slot'+(w!==null?' filled':'')+'" data-act="unplace" data-i="'+i+'">'+(w!==null?esc(words[w]):'タップで置く')+'</button>';
+    }else{
+      h+='<div class="slot filled static">'+(w!==null&&w!==undefined?esc(words[w]):'—')+'</div>';
+    }
+    h+='</div>';
+  });
+  return h+'</div>';
+}
+function poolHtml(words){
+  return '<div class="pool">'+words.map(function(w,i){
+    return draft.indexOf(i)>=0?'':'<button class="chip" data-act="place" data-w="'+i+'">'+esc(w)+'</button>';
+  }).join('')+'</div>';
+}
+function playersHtml(){
+  return '<div class="players">'+V.players.map(function(p){
+    var extra='';
+    if(p.id===V.host) extra+=' <small>ホスト</small>';
+    if(V.phase==='star'||V.phase==='guess'||V.phase==='reveal'){ if(p.id===V.star) extra+=' <small>主役</small>'; }
+    if(V.phase!=='lobby'&&V.phase!=='final') extra+=' <small>'+p.score+'点</small>';
+    if(p.left) extra+=' <small>退出</small>';
+    return '<span class="pl'+(p.id===V.me?' me':'')+(p.left?' gone':'')+'">'+esc(p.name)+extra+'</span>';
+  }).join('')+'</div>';
+}
+function scoreboardHtml(){
+  var ids=V.players.slice().sort(function(a,b){return b.score-a.score;});
+  return ids.map(function(p,i){
+    return '<div class="score"><b class="n">'+(i+1)+'</b><span>'+esc(p.name)+(p.left?' <small class="muted">退出</small>':'')+'</span><span class="pt">'+p.score+'点</span></div>';
+  }).join('');
+}
+function revealHtml(){
+  var picks=V.reveal.picks,gains=V.reveal.gains,words=V.words,star=V.star,sp=picks[star];
+  var gs=V.players.filter(function(p){return p.id!==star;});
+  var h='<div class="tbl-wrap"><table><thead><tr><th></th><th class="who">'+esc(pname(star))+'<span>主役</span></th>';
+  gs.forEach(function(g){h+='<th class="who">'+esc(g.name)+'<span>+'+(gains[g.id]||0)+'点</span></th>';});
+  h+='</tr></thead><tbody>';
+  TIERS.forEach(function(t,i){
+    h+='<tr><th class="tl t-'+t+'">'+t+'</th><td>'+(sp?esc(words[sp[i]]):'—')+'</td>';
+    gs.forEach(function(g){
+      var p=picks[g.id];
+      if(!p){h+='<td>—</td>';return;}
+      h+='<td class="'+(sp&&p[i]===sp[i]?'hit':'')+'">'+esc(words[p[i]])+'</td>';
+    });
+    h+='</tr>';
+  });
+  h+='</tbody></table></div>';
+  var perfect=gs.filter(function(g){return gains[g.id]===7;});
+  if(perfect.length) h+='<p class="big">全問一致! '+perfect.map(function(g){return esc(g.name);}).join('、')+' さんが主役の頭の中を読み切りました。</p>';
+  else if(gs.length&&gs.every(function(g){return !gains[g.id];})) h+='<p class="big">全員はずれ。主役の順位は意外すぎました。</p>';
+  return h;
+}
+function awardsHtml(){
+  var ps=V.players,sc=V.scores||{},av=V.starAvg||{};
+  function top(map,max){
+    var best=null;ps.forEach(function(p){var v=map[p.id]||0;if(best===null||(max?v>best:v<best))best=v;});
+    return ps.filter(function(p){return (map[p.id]||0)===best;}).map(function(p){return esc(p.name);}).join('、');
+  }
+  var h='<div class="award"><b>名探偵</b><span>'+top(sc,true)+'</span></div>';
+  if(ps.length>=3){
+    h+='<div class="award"><b>読まれやすい人</b><span>'+top(av,true)+'</span></div>';
+    h+='<div class="award"><b>謎に包まれた人</b><span>'+top(av,false)+'</span></div>';
+  }
+  return h;
+}
+function pickerCard(title,sub,words){
+  var ready=draft.every(function(x){return x!==null;});
+  return '<div class="card"><h3>'+title+'</h3><p class="muted">'+sub+' 言葉をタップすると上から順に置かれます。置いた言葉をタップすると戻せます。</p>'+
+    boardHtml(words,draft,true)+poolHtml(words)+
+    '<div class="row"><button class="btn" data-act="submit"'+(ready?'':' disabled')+'>この並びで送信</button></div></div>';
+}
+
+/* ---------- 画面 ---------- */
+function entryView(){
+  return '<div class="card"><h2>みんなで順位を読み合う</h2>'+
+  '<p class="muted">お題の言葉を5つ、SからDに並べる。主役の並べ方を、ほかの全員が予想します。2〜10人で遊べます。アカウントは要りません。</p>'+
+  '<div class="field"><label class="lbl" for="nameIn">ニックネーム</label><input id="nameIn" maxlength="12" autocomplete="off" value="'+esc(ui.name)+'" placeholder="例: たろう"></div>'+
+  (ui.err?'<p class="err">'+esc(ui.err)+'</p>':'')+
+  '<div class="row"><button class="btn" data-act="create"'+(ui.busy?' disabled':'')+'>部屋をつくる</button></div></div>'+
+  '<div class="card"><h2>部屋に参加する</h2>'+
+  '<div class="field"><label class="lbl" for="codeIn">部屋コード(4文字)</label><input id="codeIn" maxlength="4" autocomplete="off" autocapitalize="characters" value="'+esc(ui.code)+'" placeholder="ABCD"></div>'+
+  '<div class="row"><button class="btn ghost" data-act="join"'+(ui.busy?' disabled':'')+'>参加する</button></div></div>';
+}
+function roomView(){
+  if(!V) return '<div class="card"><p class="muted">部屋に接続しています…</p>'+(ui.err?'<p class="err">'+esc(ui.err)+'</p>':'')+'</div>';
+  var r=V,host=isHost(),me=r.me;
+  var head='<div class="card"><div class="row between"><div><div class="lbl">部屋コード</div><div class="code">'+esc(r.code)+'</div></div>'+
+    '<div class="row"><button class="btn ghost" data-act="copy">招待リンクをコピー</button><button class="btn ghost" data-act="leave">退出</button></div></div>'+playersHtml()+
+    (ui.conn?'':'<p class="muted">接続しなおしています…</p>')+'</div>';
+  var err=ui.err?'<p class="err">'+esc(ui.err)+'</p>':'';
+  var body='';
+  if(r.phase==='lobby'){
+    var n=r.players.length;
+    body='<div class="card"><h2>みんなが集まるのを待っています</h2><p class="muted">ほかの人に招待リンクを送るか、このページを開いて部屋コード <b>'+esc(r.code)+'</b> を入力してもらってください。いまの参加者は'+n+'人です。</p>'+err+
+      (host?'<div class="row"><button class="btn" data-act="start"'+(n<2?' disabled':'')+'>ゲームを始める</button></div>'+(n<2?'<p class="muted">2人以上で始められます。</p>':''):'<p class="muted">ホストが始めるのを待っています。</p>')+'</div>';
+  }else if(r.phase==='final'){
+    body='<div class="card"><div class="lbl">最終結果</div><h2>全ラウンド終了</h2>'+scoreboardHtml()+'</div><div class="card"><div class="lbl">表彰</div>'+awardsHtml()+'</div>'+
+      (host?'<div class="row"><button class="btn" data-act="again">もう一度遊ぶ</button></div>':'<p class="muted">ホストが次のゲームを始めるのを待っています。</p>')+err;
+  }else{
+    var star=r.star,isStar=star===me,words=r.words;
+    var prompt='<div class="card"><div class="row between"><span class="lbl">第'+r.round+'ラウンド / 全'+r.total+'ラウンド</span><span class="lbl">主役: '+esc(pname(star))+'</span></div><h2>'+esc(r.prompt)+'</h2></div>';
+    var mine=r.myPick;
+    if(r.phase==='star'){
+      if(isStar){
+        body=mine?'<div class="card"><h3>送信しました</h3>'+boardHtml(words,mine,false)+'<p class="muted">みんなが予想を始めます。</p></div>'
+                 :pickerCard('あなたの順位を決めてください','この並びは、ほかの人が当てにきます。',words);
+      }else{
+        body='<div class="card"><h3>'+esc(pname(star))+' さんが並べています</h3><p class="muted">今回の5つの言葉です。どう並べるか、いまのうちに考えておきましょう。</p><div class="pool">'+words.map(function(w){return '<span class="chip plain">'+esc(w)+'</span>';}).join('')+'</div></div>';
+      }
+    }else if(r.phase==='guess'){
+      var gs=r.players.filter(function(p){return p.id!==star&&!p.left;});
+      var done=gs.filter(function(p){return p.submitted;}).length;
+      if(isStar) body='<div class="card"><h3>みんなが予想中です</h3><p class="muted">'+done+' / '+gs.length+'人が送信しました。</p></div>';
+      else if(mine) body='<div class="card"><h3>予想を送信しました</h3>'+boardHtml(words,mine,false)+'<p class="muted">'+done+' / '+gs.length+'人が送信しました。</p></div>';
+      else body=pickerCard(esc(pname(star))+' さんはどう並べた?','主役の順位を予想して並べてください。',words);
+      if(host) body+='<div class="row"><button class="btn ghost" data-act="close">いまの予想で締め切る</button></div>';
+    }else if(r.phase==='reveal'){
+      body='<div class="card"><div class="lbl">結果発表</div>'+revealHtml()+'</div><div class="card"><div class="lbl">ここまでの得点</div>'+scoreboardHtml()+'<p class="muted">1か所合えば1点、全問一致なら2点のボーナスです。</p></div>'+
+        (host?'<div class="row"><button class="btn" data-act="next">'+(r.round>=r.total?'最終結果へ':'次のラウンドへ')+'</button></div>':'<p class="muted">ホストが進めるのを待っています。</p>');
+    }
+    body=prompt+body+err;
+  }
+  return head+body;
+}
+function render(){root.innerHTML=sess?roomView():entryView();}
+
+/* ---------- 操作 ---------- */
+root.addEventListener('input',function(e){
+  if(e.target.id==='nameIn') ui.name=e.target.value;
+  if(e.target.id==='codeIn') ui.code=e.target.value.toUpperCase();
+});
+root.addEventListener('click',function(e){
+  var b=e.target.closest('[data-act]'); if(!b||b.disabled) return;
+  var a=b.getAttribute('data-act');
+  if(a==='place'){var i=draft.indexOf(null);if(i>=0){draft[i]=+b.getAttribute('data-w');render();}}
+  else if(a==='unplace'){draft[+b.getAttribute('data-i')]=null;render();}
+  else if(a==='submit') run(function(){return post('pick',auth({ranking:draft.slice()}));});
+  else if(a==='create') enterRoom('create');
+  else if(a==='join') enterRoom('join');
+  else if(a==='leave') leaveRoom();
+  else if(a==='start') run(function(){return post('start',auth());});
+  else if(a==='close') run(function(){return post('close',auth());});
+  else if(a==='next') run(function(){return post('next',auth());});
+  else if(a==='again') run(function(){return post('again',auth());});
+  else if(a==='copy'){
+    var link=location.origin+location.pathname+'?room='+encodeURIComponent(V?V.code:sess.code);
+    try{navigator.clipboard.writeText(link).then(function(){b.textContent='コピーしました';},function(){b.textContent=link;});}catch(err){b.textContent=link;}
+  }
+});
+async function enterRoom(kind){
+  var name=cleanName(),code=(ui.code||'').trim().toUpperCase();
+  if(!name){ui.err='ニックネームを入力してください。';render();return;}
+  if(kind==='join'&&code.length!==4){ui.err='部屋コードは4文字です。';render();return;}
+  ui.busy=true;ui.err='';render();
+  try{
+    ls('name',name);
+    var res=kind==='create'?await post('create',{name:name}):await post('join',{code:code,name:name});
+    saveSession(res);
+  }catch(e){ui.err=e.message;}
+  ui.busy=false;render();
+}
+async function leaveRoom(){
+  if(sess){try{await post('leave',auth());}catch(e){}}
+  dropSession('');
+}
+
+/* ---------- 起動 ---------- */
+ui.name=ls('name');
+try{
+  var q=new URLSearchParams(location.search).get('room');
+  if(q) ui.code=q.toUpperCase().slice(0,4);
+}catch(e){}
+try{var saved=JSON.parse(ls('sess')||'null'); if(saved&&saved.code&&saved.token) sess=saved;}catch(e){}
+render();
+if(sess) connect();
+})();
+</script>
+</body>
+</html>

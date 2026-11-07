@@ -1,0 +1,8 @@
+services:
+  - type: web
+    name: tier-yosokai
+    runtime: node
+    plan: free
+    buildCommand: echo "no build step"
+    startCommand: node server.js
+    healthCheckPath: /healthz

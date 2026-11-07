@@ -1,0 +1,14 @@
+{
+  "name": "tier-yosokai",
+  "version": "1.0.0",
+  "description": "ティア予想会: 主役のティア表の並びをみんなで予想するパーティーゲーム",
+  "private": true,
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
