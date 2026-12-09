@@ -8,13 +8,15 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const PROMPTS = require('./prompts.js');
+const { normal: NORMAL_PROMPTS, sync: SYNC_PROMPTS } = require('./prompts.js');
 
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_PLAYERS = 10;
 const MAX_ROOMS = 500;
+const MAX_CUSTOM_PROMPTS = 30;
 const IDLE_MS = 3 * 60 * 60 * 1000; // 3時間操作がない部屋は閉じる
 const INDEX = path.join(__dirname, 'public', 'index.html');
+const VALID_LIMITS = [0, 60, 120, 180];
 
 const rooms = new Map();
 
@@ -41,24 +43,64 @@ function genCode() {
     if (!rooms.has(s)) return s;
   }
 }
-function cleanName(s) {
+function cleanText(s, maxLen) {
   s = String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
-  return Array.from(s).slice(0, 12).join('');
+  return Array.from(s).slice(0, maxLen).join('');
 }
-function newPrompt(used) {
+function cleanName(s) { return cleanText(s, 12); }
+
+function pickNormalPrompt(room) {
+  // 自作お題（未使用）を優先的に出題する
+  const unusedCustom = room.customPrompts.filter(cp => cp.mode === 'guess' && !room.usedCustom.includes(cp.id));
+  if (unusedCustom.length) {
+    const cp = unusedCustom[crypto.randomInt(unusedCustom.length)];
+    room.usedCustom.push(cp.id);
+    return { prompt: cp.prompt, words: shuffle(cp.words).slice(0, 5), author: cp.authorName };
+  }
   let idx = [];
-  for (let i = 0; i < PROMPTS.length; i++) if (used.indexOf(i) < 0) idx.push(i);
-  if (!idx.length) { idx = PROMPTS.map((_, i) => i); used = []; }
+  for (let i = 0; i < NORMAL_PROMPTS.length; i++) if (room.used.indexOf(i) < 0) idx.push(i);
+  if (!idx.length) { idx = NORMAL_PROMPTS.map((_, i) => i); room.used = []; }
   const k = idx[crypto.randomInt(idx.length)];
-  return { prompt: PROMPTS[k][0], words: shuffle(PROMPTS[k][1]).slice(0, 5), used: used.concat([k]) };
+  room.used.push(k);
+  return { prompt: NORMAL_PROMPTS[k][0], words: shuffle(NORMAL_PROMPTS[k][1]).slice(0, 5), author: '' };
+}
+
+function pickSyncPrompt(room) {
+  const unusedCustom = room.customPrompts.filter(cp => cp.mode === 'sync' && !room.usedCustom.includes(cp.id));
+  if (unusedCustom.length) {
+    const cp = unusedCustom[crypto.randomInt(unusedCustom.length)];
+    room.usedCustom.push(cp.id);
+    return { prompt: cp.prompt, author: cp.authorName };
+  }
+  let idx = [];
+  for (let i = 0; i < SYNC_PROMPTS.length; i++) if (room.usedSync.indexOf(i) < 0) idx.push(i);
+  if (!idx.length) { idx = SYNC_PROMPTS.map((_, i) => i); room.usedSync = []; }
+  const k = idx[crypto.randomInt(idx.length)];
+  room.usedSync.push(k);
+  return { prompt: SYNC_PROMPTS[k], author: '' };
 }
 
 /* ---------- 部屋 ---------- */
 function makeRoom() {
   return {
-    code: genCode(), host: null, phase: 'lobby', round: 0, gid: '',
-    order: [], players: new Map(), scores: {}, starAvg: {}, used: [],
-    prompt: '', words: [], picks: {}, lastGains: {}, clients: new Set(), touched: Date.now()
+    code: genCode(), host: null, phase: 'lobby',
+    mode: 'guess',      // 'guess'(並び当て) | 'sync'(全員一致)
+    fixedStar: false,   // 並び当てモードで主役をホストに固定
+    fixedRounds: 5,     // 主役固定時のラウンド数
+    timeLimit: 0,       // 0=なし, 60, 120, 180(秒)
+    deadline: 0,
+    round: 0, gid: '',
+    order: [], players: new Map(),
+    scores: {}, starSum: {}, starCnt: {},
+    pairScores: {}, pairCounts: {},
+    contrarianSum: {}, contrarianCnt: {},
+    used: [], usedSync: [],
+    customPrompts: [], usedCustom: [],
+    prompt: '', promptAuthor: '', words: [],
+    picks: {}, lastGains: {},
+    syncStreak: 0, syncBestStreak: 0, syncClears: 0,
+    syncLastMatch: false, syncUnanimous: [], syncHistory: [],
+    clients: new Set(), touched: Date.now()
   };
 }
 function addPlayer(room, name) {
@@ -71,10 +113,22 @@ function findByToken(room, t) {
   for (const [id, p] of room.players) if (p.token === t) return id;
   return null;
 }
-function starOf(room) { return room.order[room.round - 1] || null; }
+function starOf(room) { return room.mode === 'guess' ? (room.order[room.round - 1] || null) : null; }
+function activePlayers(room) {
+  const ids = room.phase === 'lobby' ? [...room.players.keys()] : room.order;
+  const seen = new Set();
+  const out = [];
+  for (const id of ids) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const p = room.players.get(id);
+    if (p && !p.left) out.push(id);
+  }
+  return out;
+}
 function activeGuessers(room) {
   const s = starOf(room);
-  return room.order.filter(id => id !== s && !room.players.get(id).left);
+  return [...room.players.keys()].filter(id => id !== s && !room.players.get(id).left);
 }
 function activeCount(room) {
   let n = 0;
@@ -82,27 +136,53 @@ function activeCount(room) {
   return n;
 }
 function firstActive(room) {
-  const ids = room.phase === 'lobby' ? [...room.players.keys()] : room.order;
+  const ids = room.phase === 'lobby' ? [...room.players.keys()] : [...room.players.keys()];
   return ids.find(id => !room.players.get(id).left) || null;
+}
+function setTimer(room) {
+  room.deadline = room.timeLimit > 0 ? Date.now() + room.timeLimit * 1000 : 0;
 }
 
 /* ---------- ゲームの進行 ---------- */
 function startRound(room) {
   while (room.round <= room.order.length) {
-    if (!room.players.get(room.order[room.round - 1]).left) break;
+    const sid = room.order[room.round - 1];
+    if (room.players.get(sid) && !room.players.get(sid).left) break;
     room.round++; // 主役が退出していたら飛ばす
   }
-  if (room.round > room.order.length) { room.phase = 'final'; return; }
-  const p = newPrompt(room.used);
-  room.prompt = p.prompt; room.words = p.words; room.used = p.used;
+  if (room.round > room.order.length || activeCount(room) < 2) {
+    room.phase = 'final';
+    room.deadline = 0;
+    return;
+  }
+  const p = pickNormalPrompt(room);
+  room.prompt = p.prompt; room.promptAuthor = p.author; room.words = p.words;
   room.picks = {}; room.lastGains = {}; room.phase = 'star';
+  setTimer(room);
 }
+
+function startSyncRound(room) {
+  const act = activePlayers(room);
+  if (act.length < 2) {
+    room.phase = 'final';
+    room.deadline = 0;
+    return;
+  }
+  const p = pickSyncPrompt(room);
+  room.prompt = p.prompt; room.promptAuthor = p.author;
+  const targets = shuffle(act).slice(0, 5);
+  room.words = targets.map(id => room.players.get(id).name);
+  room.picks = {}; room.lastGains = {}; room.syncUnanimous = []; room.syncLastMatch = false;
+  room.phase = 'sync';
+  setTimer(room);
+}
+
 function reveal(room) {
   const s = starOf(room), sp = room.picks[s];
   const gains = {};
   let sum = 0, cnt = 0;
-  for (const g of room.order) {
-    if (g === s) continue;
+  const guessers = [...room.players.keys()].filter(id => id !== s);
+  for (const g of guessers) {
     const pk = room.picks[g];
     let gain = 0;
     if (pk && sp) {
@@ -112,48 +192,171 @@ function reveal(room) {
     }
     gains[g] = gain;
     room.scores[g] = (room.scores[g] || 0) + gain;
-    if (!room.players.get(g).left) { sum += gain; cnt++; }
+    if (!room.players.get(g).left) {
+      sum += gain; cnt++;
+      if (!room.pairScores[g]) room.pairScores[g] = {};
+      if (!room.pairCounts[g]) room.pairCounts[g] = {};
+      room.pairScores[g][s] = (room.pairScores[g][s] || 0) + gain;
+      room.pairCounts[g][s] = (room.pairCounts[g][s] || 0) + 1;
+    }
   }
-  room.starAvg[s] = cnt ? sum / cnt : 0;
+  if (cnt > 0) {
+    room.starSum[s] = (room.starSum[s] || 0) + sum;
+    room.starCnt[s] = (room.starCnt[s] || 0) + cnt;
+  }
+  // あまのじゃく度（ほかの予想者とどれだけ違う並びを付けたか）
+  const submittedGuessers = guessers.filter(g => !room.players.get(g).left && room.picks[g]);
+  if (submittedGuessers.length >= 2) {
+    for (const g of submittedGuessers) {
+      let diffSum = 0;
+      for (const h of submittedGuessers) {
+        if (h === g) continue;
+        let diff = 0;
+        for (let i = 0; i < 5; i++) if (room.picks[g][i] !== room.picks[h][i]) diff++;
+        diffSum += diff;
+      }
+      room.contrarianSum[g] = (room.contrarianSum[g] || 0) + (diffSum / (submittedGuessers.length - 1));
+      room.contrarianCnt[g] = (room.contrarianCnt[g] || 0) + 1;
+    }
+  }
   room.lastGains = gains;
   room.phase = 'reveal';
+  room.deadline = 0;
 }
+
+function revealSync(room) {
+  const act = activePlayers(room);
+  const sub = act.filter(id => room.picks[id]);
+  const k = room.words.length;
+  const unanimous = [];
+  for (let i = 0; i < k; i++) {
+    if (sub.length < 2) { unanimous.push(false); continue; }
+    const v0 = room.picks[sub[0]][i];
+    unanimous.push(sub.every(id => room.picks[id][i] === v0));
+  }
+  const matched = sub.length >= 2 && unanimous.every(Boolean);
+  if (matched) {
+    room.syncStreak++;
+    room.syncClears++;
+    if (room.syncStreak > room.syncBestStreak) room.syncBestStreak = room.syncStreak;
+  } else {
+    room.syncStreak = 0;
+  }
+  room.syncLastMatch = matched;
+  room.syncUnanimous = unanimous;
+  room.syncHistory.push({
+    round: room.round,
+    prompt: room.prompt,
+    matched,
+    unanimous: unanimous.filter(Boolean).length,
+    total: k
+  });
+  room.phase = 'reveal';
+  room.deadline = 0;
+}
+
 function advance(room) {
-  if (room.phase === 'star' && room.picks[starOf(room)]) room.phase = 'guess';
+  if (room.mode === 'sync') {
+    if (room.phase === 'sync' && activePlayers(room).every(id => room.picks[id])) revealSync(room);
+    return;
+  }
+  if (room.phase === 'star' && room.picks[starOf(room)]) {
+    room.phase = 'guess';
+    setTimer(room);
+  }
   if (room.phase === 'guess' && activeGuessers(room).every(g => room.picks[g])) reveal(room);
 }
+
 function closeRoom(room) {
   for (const c of room.clients) { try { c.res.end(); } catch (e) { /* 切断済み */ } }
   room.clients.clear();
   rooms.delete(room.code);
 }
+
 function leave(room, me) {
   if (room.phase === 'lobby') room.players.delete(me);
   else room.players.get(me).left = true;
   if (activeCount(room) === 0) { closeRoom(room); return; }
-  if (room.host === me) room.host = firstActive(room);
+  if (room.host === me) {
+    room.host = firstActive(room);
+    if (room.mode === 'guess' && room.fixedStar && room.phase !== 'lobby' && room.phase !== 'final') {
+      for (let i = Math.max(0, room.round - 1); i < room.order.length; i++) room.order[i] = room.host;
+    }
+  }
+  if (room.mode === 'sync') {
+    if (room.phase === 'sync') {
+      if (activeCount(room) < 2) { room.phase = 'final'; room.deadline = 0; }
+      else advance(room);
+    }
+    return;
+  }
   if (room.phase === 'star' && starOf(room) === me) { room.round++; startRound(room); }
-  else if (room.phase === 'guess') advance(room);
+  else if (room.phase === 'guess') {
+    if (activeCount(room) < 2) { room.phase = 'final'; room.deadline = 0; }
+    else advance(room);
+  }
 }
 
 /* ---------- 画面に送る状態(他人の予想は結果発表まで含めない) ---------- */
+function computeStarAvg(room) {
+  const out = {};
+  for (const id of room.players.keys()) {
+    out[id] = room.starCnt[id] ? room.starSum[id] / room.starCnt[id] : 0;
+  }
+  return out;
+}
+function computeContrarianAvg(room) {
+  const out = {};
+  for (const id of room.players.keys()) {
+    out[id] = room.contrarianCnt[id] ? room.contrarianSum[id] / room.contrarianCnt[id] : 0;
+  }
+  return out;
+}
 function view(room, me) {
   const lobby = room.phase === 'lobby';
-  const ids = lobby ? [...room.players.keys()] : room.order;
+  const ids = [...room.players.keys()];
   const v = {
     code: room.code, me, host: room.host, phase: room.phase,
-    round: room.round, total: room.order.length,
-    prompt: room.prompt, words: room.words, star: lobby ? null : starOf(room),
+    mode: room.mode, fixedStar: room.fixedStar, fixedRounds: room.fixedRounds,
+    timeLimit: room.timeLimit, deadline: room.deadline,
+    round: room.round, total: room.mode === 'sync' ? 0 : room.order.length,
+    prompt: room.prompt, promptAuthor: room.promptAuthor, words: room.words,
+    star: lobby || room.mode === 'sync' ? null : starOf(room),
     players: ids.map(id => {
       const p = room.players.get(id);
       return { id, name: p.name, left: p.left, score: room.scores[id] || 0, submitted: !!room.picks[id] };
     }),
     myPick: room.picks[me] || null,
     scores: room.scores,
-    starAvg: room.phase === 'final' ? room.starAvg : null,
+    customPrompts: lobby ? room.customPrompts.map(cp => ({
+      id: cp.id, mode: cp.mode, prompt: cp.prompt, words: cp.words || [],
+      authorId: cp.authorId, authorName: cp.authorName
+    })) : [],
+    sync: {
+      streak: room.syncStreak,
+      bestStreak: room.syncBestStreak,
+      clears: room.syncClears,
+      history: room.phase === 'final' ? room.syncHistory : []
+    },
+    starAvg: room.phase === 'final' ? computeStarAvg(room) : null,
+    contrarianAvg: room.phase === 'final' ? computeContrarianAvg(room) : null,
+    pairScores: room.phase === 'final' ? room.pairScores : null,
+    pairCounts: room.phase === 'final' ? room.pairCounts : null,
     reveal: null
   };
-  if (room.phase === 'reveal') v.reveal = { picks: room.picks, gains: room.lastGains };
+  if (room.phase === 'reveal') {
+    if (room.mode === 'sync') {
+      v.reveal = {
+        picks: room.picks,
+        matched: room.syncLastMatch,
+        unanimous: room.syncUnanimous,
+        streak: room.syncStreak,
+        bestStreak: room.syncBestStreak
+      };
+    } else {
+      v.reveal = { picks: room.picks, gains: room.lastGains };
+    }
+  }
   return v;
 }
 function send(c, room) { c.res.write('data: ' + JSON.stringify(view(room, c.me)) + '\n\n'); }
@@ -178,15 +381,16 @@ function authed(b) {
   if (room.players.get(me).left) fail(409, 'この部屋から退出済みです。');
   return { room, me };
 }
-function validRanking(r) {
-  if (!Array.isArray(r) || r.length !== 5) return false;
+function validRanking(r, len) {
+  if (!Array.isArray(r) || r.length !== len) return false;
   const seen = new Set();
   for (const x of r) {
-    if (!Number.isInteger(x) || x < 0 || x > 4 || seen.has(x)) return false;
+    if (!Number.isInteger(x) || x < 0 || x >= len || seen.has(x)) return false;
     seen.add(x);
   }
   return true;
 }
+
 const actions = {
   create(b) {
     if (rooms.size >= MAX_ROOMS) fail(503, 'いま部屋が混み合っています。しばらくしてからもう一度試してください。');
@@ -217,23 +421,93 @@ const actions = {
     broadcast(room);
     return { code: room.code, token };
   },
+  config(b) {
+    const { room, me } = authed(b);
+    if (room.host !== me) fail(403, 'ルールを変更できるのはホストだけです。');
+    if (room.phase !== 'lobby') fail(409, 'ゲーム中はルールを変更できません。');
+    if (b.mode !== undefined) {
+      if (b.mode !== 'guess' && b.mode !== 'sync') fail(400, '不明なモードです。');
+      room.mode = b.mode;
+    }
+    if (b.fixedStar !== undefined) room.fixedStar = !!b.fixedStar;
+    if (b.fixedRounds !== undefined) {
+      const n = Number(b.fixedRounds);
+      if (!Number.isInteger(n) || n < 1 || n > 10) fail(400, 'ラウンド数は1〜10で指定してください。');
+      room.fixedRounds = n;
+    }
+    if (b.timeLimit !== undefined) {
+      const tl = Number(b.timeLimit);
+      if (!VALID_LIMITS.includes(tl)) fail(400, '制限時間の指定が正しくありません。');
+      room.timeLimit = tl;
+    }
+    broadcast(room);
+    return {};
+  },
+  addPrompt(b) {
+    const { room, me } = authed(b);
+    if (room.phase !== 'lobby') fail(409, '自作お題は待機中だけ追加できます。');
+    if (room.customPrompts.length >= MAX_CUSTOM_PROMPTS) fail(409, '自作お題は1部屋30個までです。');
+    const mode = b.mode === 'sync' ? 'sync' : 'guess';
+    const prompt = cleanText(b.prompt, 40);
+    if (!prompt) fail(400, 'お題を入力してください。');
+    let words = [];
+    if (mode === 'guess') {
+      if (!Array.isArray(b.words)) fail(400, '言葉を5つ以上入力してください。');
+      const seen = new Set();
+      for (const raw of b.words) {
+        const w = cleanText(raw, 16);
+        if (w && !seen.has(w)) { seen.add(w); words.push(w); }
+      }
+      if (words.length < 5 || words.length > 8) fail(400, '重複しない言葉を5〜8個入力してください。');
+    }
+    const id = rid(4);
+    room.customPrompts.push({
+      id, mode, prompt, words,
+      authorId: me, authorName: room.players.get(me).name
+    });
+    broadcast(room);
+    return { id };
+  },
+  delPrompt(b) {
+    const { room, me } = authed(b);
+    if (room.phase !== 'lobby') fail(409, '待機中だけ削除できます。');
+    const idx = room.customPrompts.findIndex(cp => cp.id === b.id);
+    if (idx < 0) fail(404, 'お題が見つかりません。');
+    if (room.host !== me && room.customPrompts[idx].authorId !== me) fail(403, '作成した人かホストだけが削除できます。');
+    room.customPrompts.splice(idx, 1);
+    broadcast(room);
+    return {};
+  },
   start(b) {
     const { room, me } = authed(b);
     if (room.host !== me) fail(403, 'ゲームを始められるのはホストだけです。');
     if (room.phase !== 'lobby') fail(409, 'すでに始まっています。');
     if (activeCount(room) < 2) fail(409, '2人以上で始められます。');
-    room.order = shuffle([...room.players.keys()]);
     room.gid = rid(3); room.round = 1;
-    room.scores = {}; room.starAvg = {}; room.used = [];
-    startRound(room);
+    room.scores = {}; room.starSum = {}; room.starCnt = {};
+    room.pairScores = {}; room.pairCounts = {};
+    room.contrarianSum = {}; room.contrarianCnt = {};
+    room.used = []; room.usedSync = []; room.usedCustom = [];
+    room.syncStreak = 0; room.syncBestStreak = 0; room.syncClears = 0;
+    room.syncLastMatch = false; room.syncUnanimous = []; room.syncHistory = [];
+    if (room.mode === 'sync') {
+      room.order = [...room.players.keys()];
+      startSyncRound(room);
+    } else {
+      room.order = room.fixedStar
+        ? Array.from({ length: room.fixedRounds || 5 }, () => room.host)
+        : shuffle([...room.players.keys()]);
+      startRound(room);
+    }
     broadcast(room);
     return {};
   },
   pick(b) {
     const { room, me } = authed(b);
-    if (!validRanking(b.ranking)) fail(400, '順位の形式が正しくありません。');
-    const ok = (room.phase === 'star' && starOf(room) === me) ||
-               (room.phase === 'guess' && activeGuessers(room).includes(me));
+    if (!validRanking(b.ranking, room.words.length)) fail(400, '順位の形式が正しくありません。');
+    const ok = (room.mode === 'sync' && room.phase === 'sync') ||
+               (room.mode === 'guess' && room.phase === 'star' && starOf(room) === me) ||
+               (room.mode === 'guess' && room.phase === 'guess' && activeGuessers(room).includes(me));
     if (!ok) fail(409, 'いまは送信できません。');
     if (room.picks[me]) fail(409, 'すでに送信しています。');
     room.picks[me] = b.ranking.slice();
@@ -241,20 +515,46 @@ const actions = {
     broadcast(room);
     return {};
   },
+  skip(b) {
+    const { room, me } = authed(b);
+    if (room.host !== me) fail(403, 'スキップできるのはホストだけです。');
+    if (room.mode !== 'guess' || room.phase !== 'star') fail(409, 'いまはスキップできません。');
+    room.round++;
+    startRound(room);
+    broadcast(room);
+    return {};
+  },
   close(b) {
     const { room, me } = authed(b);
     if (room.host !== me) fail(403, '締め切れるのはホストだけです。');
-    if (room.phase !== 'guess') fail(409, 'いまは締め切れません。');
-    reveal(room);
-    broadcast(room);
-    return {};
+    if (room.mode === 'sync' && room.phase === 'sync') {
+      revealSync(room);
+      broadcast(room);
+      return {};
+    }
+    if (room.mode === 'guess' && room.phase === 'guess') {
+      reveal(room);
+      broadcast(room);
+      return {};
+    }
+    fail(409, 'いまは締め切れません。');
   },
   next(b) {
     const { room, me } = authed(b);
     if (room.host !== me) fail(403, '進められるのはホストだけです。');
     if (room.phase !== 'reveal') fail(409, 'いまは次へ進めません。');
     room.round++;
-    startRound(room);
+    if (room.mode === 'sync') startSyncRound(room);
+    else startRound(room);
+    broadcast(room);
+    return {};
+  },
+  finish(b) {
+    const { room, me } = authed(b);
+    if (room.host !== me) fail(403, '終了できるのはホストだけです。');
+    if (room.mode !== 'sync' || (room.phase !== 'reveal' && room.phase !== 'sync')) fail(409, 'いまは終了できません。');
+    room.phase = 'final';
+    room.deadline = 0;
     broadcast(room);
     return {};
   },
@@ -263,9 +563,14 @@ const actions = {
     if (room.host !== me) fail(403, 'やり直せるのはホストだけです。');
     if (room.phase !== 'final') fail(409, 'まだゲームの途中です。');
     for (const [id, p] of [...room.players]) if (p.left) room.players.delete(id);
-    room.order = []; room.round = 0; room.gid = ''; room.phase = 'lobby';
-    room.scores = {}; room.starAvg = {}; room.used = [];
-    room.prompt = ''; room.words = []; room.picks = {}; room.lastGains = {};
+    room.order = []; room.round = 0; room.gid = ''; room.phase = 'lobby'; room.deadline = 0;
+    room.scores = {}; room.starSum = {}; room.starCnt = {};
+    room.pairScores = {}; room.pairCounts = {};
+    room.contrarianSum = {}; room.contrarianCnt = {};
+    room.used = []; room.usedSync = []; room.usedCustom = [];
+    room.prompt = ''; room.promptAuthor = ''; room.words = []; room.picks = {}; room.lastGains = {};
+    room.syncStreak = 0; room.syncBestStreak = 0; room.syncClears = 0;
+    room.syncLastMatch = false; room.syncUnanimous = []; room.syncHistory = [];
     broadcast(room);
     return {};
   },
@@ -363,12 +668,27 @@ const server = http.createServer((req, res) => {
   }
 });
 
-/* 接続維持と古い部屋の掃除 */
+/* 制限時間チェック・接続維持・古い部屋の掃除 */
+setInterval(() => {
+  const t = Date.now();
+  for (const room of rooms.values()) {
+    if (!room.deadline || t < room.deadline) continue;
+    if (room.mode === 'sync' && room.phase === 'sync') {
+      revealSync(room); broadcast(room);
+    } else if (room.mode === 'guess' && room.phase === 'guess') {
+      reveal(room); broadcast(room);
+    } else if (room.mode === 'guess' && room.phase === 'star') {
+      room.round++; startRound(room); broadcast(room);
+    }
+  }
+}, 1000).unref();
+
 setInterval(() => {
   for (const room of rooms.values()) {
     for (const c of room.clients) { try { c.res.write(': ping\n\n'); } catch (e) { room.clients.delete(c); } }
   }
 }, 25000).unref();
+
 setInterval(() => {
   const t = Date.now();
   for (const room of [...rooms.values()]) if (t - room.touched > IDLE_MS) closeRoom(room);

@@ -1,5 +1,5 @@
 'use strict';
-// 3人で通しで遊ぶ自動テスト。 node test.js
+// 自動テスト（並び当て・全員一致・自作お題・主役スキップ・主役固定・途中退出・ホスト交代）。 node test.js
 const assert = require('assert');
 const { server } = require('./server.js');
 
@@ -48,14 +48,14 @@ function player(name) {
   };
   p.wait = (pred, ms = 3000) => new Promise((resolve, reject) => {
     if (p.view && pred(p.view)) return resolve(p.view);
-    const t = setTimeout(() => reject(new Error(name + ': 待ちきれませんでした ' + JSON.stringify(p.view && { phase: p.view.phase, round: p.view.round }))), ms);
+    const t = setTimeout(() => reject(new Error(name + ': 待ちきれませんでした ' + JSON.stringify(p.view && { phase: p.view.phase, round: p.view.round, mode: p.view.mode }))), ms);
     p.waiters.push({ pred, resolve: v => { clearTimeout(t); resolve(v); } });
   });
   p.auth = extra => Object.assign({ code: p.code, token: p.token }, extra || {});
   p.close = () => p.ctrl.abort();
   return p;
 }
-const perm = () => [0, 1, 2, 3, 4].sort(() => Math.random() - 0.5);
+const perm = (n = 5) => Array.from({ length: n }, (_, i) => i).sort(() => Math.random() - 0.5);
 
 (async () => {
   await new Promise(r => server.listen(0, r));
@@ -79,38 +79,45 @@ const perm = () => [0, 1, 2, 3, 4].sort(() => Math.random() - 0.5);
   await bad({ action: 'join', code: 'ZZZZ', name: 'X' }, 404);
   await bad({ action: 'create', name: '   ' }, 400);
   await bad({ action: 'unknown' }, 400);
+  await bad(B.auth({ action: 'config', mode: 'sync' }), 403);
 
-  // 開始
-  await ok({ action: 'start', code: A.code, token: A.token });
+  // 自作お題の追加と削除チェック
+  await bad(B.auth({ action: 'addPrompt', mode: 'guess', prompt: 'テスト', words: ['1', '2', '3'] }), 400);
+  const cp1 = await ok(B.auth({ action: 'addPrompt', mode: 'guess', prompt: '自作ラーメン', words: ['塩', '醤油', '味噌', '豚骨', '家系'] }));
+  const cp2 = await ok(C.auth({ action: 'addPrompt', mode: 'guess', prompt: '消すお題', words: ['a', 'b', 'c', 'd', 'e'] }));
+  await A.wait(v => v.customPrompts.length === 2);
+  await bad(B.auth({ action: 'delPrompt', id: cp2.id }), 403); // 他人のは消せない
+  await ok(C.auth({ action: 'delPrompt', id: cp2.id }));
+  await A.wait(v => v.customPrompts.length === 1 && v.customPrompts[0].id === cp1.id);
+
+  // 1. 並び当てモード（通常）
+  await ok(A.auth({ action: 'start' }));
   const all = [A, B, C];
   await Promise.all(all.map(p => p.wait(v => v.phase === 'star' && v.round === 1)));
+  assert.strictEqual(A.view.prompt, '自作ラーメン'); // 自作お題が優先出題される
+  assert.strictEqual(A.view.promptAuthor, 'B');
   await bad({ action: 'join', code: created.code, name: 'late' }, 409);
 
-  const scoreSum = {};
   for (let round = 1; round <= 3; round++) {
     await Promise.all(all.map(p => p.wait(v => v.phase === 'star' && v.round === round)));
     const star = all.find(p => p.view.star === p.view.me);
     const guessers = all.filter(p => p !== star);
     assert.strictEqual(star.view.words.length, 5);
 
-    // 予想役は主役より先に送れない、形式の誤りは弾く
     await bad(guessers[0].auth({ action: 'pick', ranking: perm() }), 409);
     await bad(star.auth({ action: 'pick', ranking: [0, 0, 1, 2, 3] }), 400);
     await bad(star.auth({ action: 'pick', ranking: [0, 1, 2] }), 400);
 
     const starRank = perm();
     await ok(star.auth({ action: 'pick', ranking: starRank }));
-    await bad(star.auth({ action: 'pick', ranking: perm() }), 409); // 二重送信
+    await bad(star.auth({ action: 'pick', ranking: perm() }), 409);
     await Promise.all(all.map(p => p.wait(v => v.phase === 'guess')));
 
-    // 予想中は他人の順位が見えない
     for (const p of all) assert.strictEqual(p.view.reveal, null);
     assert.strictEqual(guessers[0].view.myPick, null);
 
-    // 1人目は全問一致、2人目は入れ替えで外す
     await ok(guessers[0].auth({ action: 'pick', ranking: starRank }));
     await guessers[1].wait(v => v.players.find(x => x.id === guessers[0].view.me).submitted);
-    assert.strictEqual(guessers[1].view.phase, 'guess');
     const swapped = starRank.slice(); [swapped[0], swapped[1]] = [swapped[1], swapped[0]];
     await ok(guessers[1].auth({ action: 'pick', ranking: swapped }));
     await Promise.all(all.map(p => p.wait(v => v.phase === 'reveal')));
@@ -125,41 +132,83 @@ const perm = () => [0, 1, 2, 3, 4].sort(() => Math.random() - 0.5);
     await ok(A.auth({ action: 'next' }));
   }
 
-  // 最終結果
+  // 最終結果（相性・あまのじゃく度を含む）
   await Promise.all(all.map(p => p.wait(v => v.phase === 'final')));
   const total = A.view.players.reduce((s, p) => s + p.score, 0);
   assert.strictEqual(total, 3 * 10);
-  for (const p of A.view.players) scoreSum[p.id] = p.score;
   assert.ok(A.view.starAvg && Object.keys(A.view.starAvg).length === 3);
-  const stars = new Set(); // 全員が1回ずつ主役になっている
-  assert.strictEqual(new Set(A.view.players.map(p => p.id)).size, 3);
+  assert.ok(A.view.contrarianAvg && Object.keys(A.view.contrarianAvg).length === 3);
+  assert.ok(A.view.pairScores && A.view.pairCounts);
 
-  // もう一度
-  await ok({ action: 'again', code: A.code, token: A.token });
+  // ロビーに戻る
+  await ok(A.auth({ action: 'again' }));
   await Promise.all(all.map(p => p.wait(v => v.phase === 'lobby')));
   assert.strictEqual(A.view.players.every(p => p.score === 0), true);
 
-  // 締め切りボタンと途中退出
-  await ok({ action: 'start', code: A.code, token: A.token });
-  await Promise.all(all.map(p => p.wait(v => v.phase === 'star')));
-  const star2 = all.find(p => p.view.star === p.view.me);
-  const others = all.filter(p => p !== star2);
-  await ok(star2.auth({ action: 'pick', ranking: perm() }));
-  await A.wait(v => v.phase === 'guess');
-  await ok(others[0].auth({ action: 'pick', ranking: perm() }));
-  // 未送信の人が退出したら、残りが揃っているので結果発表へ進む
-  await ok(others[1].auth({ action: 'leave' }));
-  await A.wait(v => v.phase === 'reveal' || (v.players.length && v.phase === 'reveal'));
-  assert.ok(A.view.players.find(p => p.id === others[1].view.me).left);
-  await bad(others[1].auth({ action: 'pick', ranking: perm() }), 409);
+  // 2. 全員一致モード（sync）＋ 制限時間設定
+  await ok(A.auth({ action: 'config', mode: 'sync', timeLimit: 180 }));
+  await ok(A.auth({ action: 'addPrompt', mode: 'sync', prompt: 'キャンプで頼りになりそうな人' }));
+  await A.wait(v => v.mode === 'sync' && v.timeLimit === 180);
 
-  // ホストが退出したらホストが移る
-  const hostBefore = A.view.host;
-  const hostP = all.find(p => p.view.me === hostBefore);
-  await ok(hostP.auth({ action: 'leave' }));
-  const rest = all.filter(p => p !== hostP && p !== others[1]);
-  await rest[0].wait(v => v.host !== hostBefore);
-  assert.ok(rest[0].view.host);
+  await ok(A.auth({ action: 'start' }));
+  await Promise.all(all.map(p => p.wait(v => v.phase === 'sync' && v.round === 1)));
+  assert.strictEqual(A.view.words.length, 3); // 3人なので3人分
+  assert.strictEqual(A.view.prompt, 'キャンプで頼りになりそうな人');
+  assert.ok(A.view.deadline > Date.now());
+
+  // 全員同じ並びを送る → 全員一致クリア！
+  await Promise.all(all.map(p => ok(p.auth({ action: 'pick', ranking: [0, 1, 2] }))));
+  await Promise.all(all.map(p => p.wait(v => v.phase === 'reveal')));
+  assert.strictEqual(A.view.reveal.matched, true);
+  assert.strictEqual(A.view.reveal.streak, 1);
+  assert.strictEqual(A.view.reveal.bestStreak, 1);
+
+  // 第2問：わざと1人だけ変える → 不一致で連勝リセット
+  await ok(A.auth({ action: 'next' }));
+  await Promise.all(all.map(p => p.wait(v => v.phase === 'sync' && v.round === 2)));
+  await ok(A.auth({ action: 'pick', ranking: [0, 1, 2] }));
+  await ok(B.auth({ action: 'pick', ranking: [0, 1, 2] }));
+  await ok(C.auth({ action: 'pick', ranking: [1, 0, 2] }));
+  await Promise.all(all.map(p => p.wait(v => v.phase === 'reveal')));
+  assert.strictEqual(A.view.reveal.matched, false);
+  assert.strictEqual(A.view.reveal.streak, 0);
+  assert.strictEqual(A.view.reveal.bestStreak, 1);
+  assert.deepStrictEqual(A.view.reveal.unanimous, [false, false, true]);
+
+  // 結果を見て終わる
+  await ok(A.auth({ action: 'finish' }));
+  await Promise.all(all.map(p => p.wait(v => v.phase === 'final')));
+  assert.strictEqual(A.view.sync.clears, 1);
+  assert.strictEqual(A.view.sync.bestStreak, 1);
+  assert.strictEqual(A.view.sync.history.length, 2);
+
+  await ok(A.auth({ action: 'again' }));
+  await Promise.all(all.map(p => p.wait(v => v.phase === 'lobby')));
+
+  // 3. 主役固定モード・主役スキップ・途中退出・ホスト交代
+  await ok(A.auth({ action: 'config', mode: 'guess', fixedStar: true, fixedRounds: 3, timeLimit: 0 }));
+  await ok(A.auth({ action: 'start' }));
+  await Promise.all(all.map(p => p.wait(v => v.phase === 'star' && v.round === 1)));
+  assert.strictEqual(A.view.star, A.view.me);
+  assert.strictEqual(A.view.total, 3);
+
+  // 主役スキップで第2ラウンドへ
+  await bad(B.auth({ action: 'skip' }), 403);
+  await ok(A.auth({ action: 'skip' }));
+  await Promise.all(all.map(p => p.wait(v => v.phase === 'star' && v.round === 2)));
+
+  // 予想中に1人が退出したら残りで結果発表へ
+  await ok(A.auth({ action: 'pick', ranking: perm() }));
+  await A.wait(v => v.phase === 'guess');
+  await ok(B.auth({ action: 'pick', ranking: perm() }));
+  await ok(C.auth({ action: 'leave' }));
+  await A.wait(v => v.phase === 'reveal');
+  assert.ok(A.view.players.find(p => p.id === C.view.me).left);
+  await bad(C.auth({ action: 'pick', ranking: perm() }), 409);
+
+  // ホストが退出したらホストがBに移る
+  await ok(A.auth({ action: 'leave' }));
+  await B.wait(v => v.host === B.view.me);
 
   // ヘルスチェックと画面
   const h = await fetch(base + '/healthz'); assert.strictEqual(await h.text(), 'ok');
